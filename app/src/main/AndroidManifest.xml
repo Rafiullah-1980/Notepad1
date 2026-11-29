@@ -1,0 +1,627 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.NotepadApp">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
+```[cite: 7]
+
+---
+
+### Step 7: Create `app/src/main/res/values/strings.xml`
+**File path:** `app/src/main/res/values/strings.xml`
+```xml
+<resources>
+    <string name="app_name">Notepad</string>
+</resources>
+```[cite: 9]
+
+---
+
+### Step 8: Create `app/src/main/res/values/themes.xml`
+**File path:** `app/src/main/res/values/themes.xml`
+```xml
+<resources>
+    <style name="Theme.NotepadApp" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
+```[cite: 8]
+
+---
+
+### Step 9: Create `Note.kt`
+**File path:** `app/src/main/java/com/example/notepad/data/Note.kt`
+```kotlin
+package com.example.notepad.data
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "notes")
+data class Note(
+    @PrimaryKey(autoGenerate = true)
+    val id: Int = 0,
+    val title: String,
+    val content: String,
+    val isPinned: Boolean = false,
+    val colorIndex: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+```[cite: 15]
+
+---
+
+### Step 10: Create `NoteDao.kt`
+**File path:** `app/src/main/java/com/example/notepad/data/NoteDao.kt`
+```kotlin
+package com.example.notepad.data
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface NoteDao {
+    @Query("SELECT * FROM notes ORDER BY isPinned DESC, updatedAt DESC")
+    fun getAllNotes(): Flow<List<Note>>
+
+    @Upsert
+    suspend fun upsertNote(note: Note)
+
+    @Delete
+    suspend fun deleteNote(note: Note)
+}
+```[cite: 14]
+
+---
+
+### Step 11: Create `NoteDatabase.kt`
+**File path:** `app/src/main/java/com/example/notepad/data/NoteDatabase.kt`
+```kotlin
+package com.example.notepad.data
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+
+@Database(entities = [Note::class], version = 1, exportSchema = false)
+abstract class NoteDatabase : RoomDatabase() {
+    abstract fun noteDao(): NoteDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: NoteDatabase? = null
+
+        fun getDatabase(context: Context): NoteDatabase {
+            return INSTANCE ?: synchronized(this) {
+                val instance = Room.databaseBuilder(
+                    context.applicationContext,
+                    NoteDatabase::class.java,
+                    "notepad_database"
+                ).build()
+                INSTANCE = instance
+                instance
+            }
+        }
+    }
+}
+```[cite: 13]
+
+---
+
+### Step 12: Create `NoteViewModel.kt`
+**File path:** `app/src/main/java/com/example/notepad/ui/NoteViewModel.kt`
+```kotlin
+package com.example.notepad.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.notepad.data.Note
+import com.example.notepad.data.NoteDatabase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class NoteViewModel(application: Application) : AndroidViewModel(application) {
+    private val dao = NoteDatabase.getDatabase(application).noteDao()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    val notes: StateFlow<List<Note>> = combine(
+        dao.getAllNotes(),
+        _searchQuery
+    ) { allNotes, query ->
+        if (query.isBlank()) {
+            allNotes
+        } else {
+            allNotes.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                it.content.contains(query, ignoreCase = true)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun onSearchQueryChange(newQuery: String) {
+        _searchQuery.value = newQuery
+    }
+
+    fun saveNote(id: Int, title: String, content: String, isPinned: Boolean, colorIndex: Int) {
+        if (title.isBlank() && content.isBlank()) return
+        viewModelScope.launch {
+            dao.upsertNote(
+                Note(
+                    id = id,
+                    title = title.trim(),
+                    content = content.trim(),
+                    isPinned = isPinned,
+                    colorIndex = colorIndex,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun togglePin(note: Note) {
+        viewModelScope.launch {
+            dao.upsertNote(note.copy(isPinned = !note.isPinned))
+        }
+    }
+
+    fun deleteNote(note: Note) {
+        viewModelScope.launch {
+            dao.deleteNote(note)
+        }
+    }
+
+    fun restoreNote(note: Note) {
+        viewModelScope.launch {
+            dao.upsertNote(note)
+        }
+    }
+}
+```[cite: 12]
+
+---
+
+### Step 13: Create `NotepadApp.kt`
+**File path:** `app/src/main/java/com/example/notepad/ui/NotepadApp.kt`
+```kotlin
+package com.example.notepad.ui
+
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.notepad.data.Note
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.*
+
+val noteColors = listOf(
+    Color(0xFFFFFFFF), // Default White
+    Color(0xFFFFF9C4), // Soft Yellow
+    Color(0xFFC8E6C9), // Mint Green
+    Color(0xFFBBDEFB), // Sky Blue
+    Color(0xFFF8BBD0), // Pastel Pink
+    Color(0xFFE1BEE7)  // Lavender
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NotepadApp(viewModel: NoteViewModel) {
+    val notes by viewModel.notes.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsState()
+    var editingNote by remember { mutableStateOf<Note?>(null) }
+    var isCreatingNew by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    if (editingNote != null || isCreatingNew) {
+        NoteEditorScreen(
+            note = editingNote,
+            onSave = { id, title, content, isPinned, colorIndex ->
+                viewModel.saveNote(id, title, content, isPinned, colorIndex)
+                editingNote = null
+                isCreatingNew = false
+            },
+            onDelete = { noteToDelete ->
+                viewModel.deleteNote(noteToDelete)
+                editingNote = null
+                isCreatingNew = false
+                scope.launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = "Note deleted",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.restoreNote(noteToDelete)
+                    }
+                }
+            },
+            onBack = {
+                editingNote = null
+                isCreatingNew = false
+            }
+        )
+    } else {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = { Text("Notepad", fontWeight = FontWeight.Bold) }
+                )
+            },
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = { isCreatingNew = true },
+                    containerColor = MaterialTheme.colorScheme.primary
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "New Note")
+                }
+            }
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = viewModel::onSearchQueryChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    placeholder = { Text("Search notes...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.onSearchQueryChange("") }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    singleLine = true
+                )
+
+                if (notes.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (searchQuery.isEmpty()) "Tap + to create a note" else "No matching notes",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Fixed(2),
+                        verticalItemSpacing = 10.dp,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 80.dp)
+                    ) {
+                        items(notes, key = { it.id }) { note ->
+                            NoteCard(
+                                note = note,
+                                onClick = { editingNote = note },
+                                onTogglePin = { viewModel.togglePin(note) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NoteCard(
+    note: Note,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit
+) {
+    val bgColor = noteColors.getOrElse(note.colorIndex) { noteColors[0] }
+    val dateFormat = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = bgColor),
+        border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.6f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = note.title.ifBlank { "Untitled" },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onTogglePin,
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Icon(
+                        imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = "Pin Note",
+                        tint = if (note.isPinned) Color.Black else Color.Gray,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            if (note.content.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = note.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.DarkGray,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = dateFormat.format(Date(note.updatedAt)),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.Gray
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NoteEditorScreen(
+    note: Note?,
+    onSave: (Int, String, String, Boolean, Int) -> Unit,
+    onDelete: (Note) -> Unit,
+    onBack: () -> Unit
+) {
+    var title by remember { mutableStateOf(note?.title ?: "") }
+    var content by remember { mutableStateOf(note?.content ?: "") }
+    var isPinned by remember { mutableStateOf(note?.isPinned ?: false) }
+    var colorIndex by remember { mutableIntStateOf(note?.colorIndex ?: 0) }
+    val context = LocalContext.current
+    val bgColor = noteColors.getOrElse(colorIndex) { noteColors[0] }
+
+    Scaffold(
+        containerColor = bgColor,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = bgColor),
+                navigationIcon = {
+                    IconButton(onClick = {
+                        if (title.isNotBlank() || content.isNotBlank()) {
+                            onSave(note?.id ?: 0, title, content, isPinned, colorIndex)
+                        } else {
+                            onBack()
+                        }
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Save & Back", tint = Color.Black)
+                    }
+                },
+                title = {},
+                actions = {
+                    IconButton(onClick = { isPinned = !isPinned }) {
+                        Icon(
+                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = "Pin",
+                            tint = Color.Black
+                        )
+                    }
+                    IconButton(onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, title)
+                            putExtra(Intent.EXTRA_TEXT, "$title\n\n$content".trim())
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Note"))
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.Black)
+                    }
+                    if (note != null) {
+                        IconButton(onClick = { onDelete(note) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.Black)
+                        }
+                    }
+                    IconButton(onClick = {
+                        onSave(note?.id ?: 0, title, content, isPinned, colorIndex)
+                    }) {
+                        Icon(Icons.Default.Check, contentDescription = "Save", tint = Color.Black)
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bgColor)
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                noteColors.forEachIndexed { index, color ->
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                            .clickable { colorIndex = index }
+                            .padding(2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (colorIndex == index) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "Selected Color",
+                                tint = Color.Black,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp)
+        ) {
+            TextField(
+                value = title,
+                onValueChange = { title = it },
+                placeholder = { Text("Title", style = MaterialTheme.typography.headlineSmall, color = Color.Gray) },
+                textStyle = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, color = Color.Black),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            TextField(
+                value = content,
+                onValueChange = { content = it },
+                placeholder = { Text("Start typing...", color = Color.Gray) },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.Black),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        }
+    }
+}
+```[cite: 11]
+
+---
+
+### Step 14: Create `MainActivity.kt`
+**File path:** `app/src/main/java/com/example/notepad/MainActivity.kt`
+```kotlin
+package com.example.notepad
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.notepad.ui.NoteViewModel
+import com.example.notepad.ui.NotepadApp
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val noteViewModel: NoteViewModel = viewModel()
+            NotepadApp(viewModel = noteViewModel)
+        }
+    }
+}
+```[cite: 10]
+
+---
+
+### Step 15: Create GitHub Actions Workflow (Triggers APK Build)
+Create this file **last** so the build runs only after all source files are in place.
+
+**File path:** `.github/workflows/build-apk.yml`
+```yaml
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NotepadApp-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
